@@ -8,6 +8,7 @@
 
 すべて教材用に創作した実装で、実在する製品・システムを写したものではない。
 """
+import hmac
 import os
 import uuid
 
@@ -45,10 +46,18 @@ def write_log(conn, event: str, actor: str, target: str | None) -> None:
     )
 
 
+def lookup_token(raw: str) -> dict | None:
+    matched = None
+    for candidate, info in TOKENS.items():
+        if hmac.compare_digest(raw, candidate):
+            matched = info
+    return matched
+
+
 def actor_for(authorization: str | None, role: str) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="authentication_required")
-    t = TOKENS.get(authorization[len("Bearer "):].strip())
+    t = lookup_token(authorization[len("Bearer "):].strip())
     if t is None:
         raise HTTPException(status_code=401, detail="authentication_required")
     if t["role"] != role:
@@ -59,7 +68,7 @@ def actor_for(authorization: str | None, role: str) -> str:
 def require_admin(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="admin_authentication_required")
-    t = TOKENS.get(authorization[len("Bearer "):].strip())
+    t = lookup_token(authorization[len("Bearer "):].strip())
     if t is None:
         raise HTTPException(status_code=401, detail="admin_authentication_required")
     if t["role"] != "admin":
