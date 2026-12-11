@@ -1,4 +1,5 @@
--- 教材用のメールサーバーの DB（脆弱性のある main 版）。データはすべて架空。
+-- 教材用のメールサーバーの DB（多層修正済みの solution 版）。データはすべて架空。
+-- 表の所有者は postgres。アプリの接続ロール lab_mail_app には必要な操作だけを渡す。
 
 CREATE ROLE lab_mail_app LOGIN PASSWORD 'lab_mail_app_demo_pass';
 
@@ -13,7 +14,7 @@ CREATE TABLE mail_messages (
     sent_at      timestamptz NOT NULL DEFAULT now()
 );
 
--- 送信ログ。アプリの接続ロールが所有者なので、アプリや管理ツールから消せる。
+-- 送信ログ。アプリの接続ロールには追記（INSERT）と参照だけを渡し、消せないようにする（層4）。
 CREATE TABLE mail_logs (
     log_id    bigserial PRIMARY KEY,
     logged_at timestamptz NOT NULL DEFAULT now(),
@@ -25,7 +26,7 @@ CREATE TABLE mail_logs (
 INSERT INTO mail_messages (message_code, direction, sender, recipient, subject, body, sent_at) VALUES
 ('MSG-0001', 'outbound', 'noreply@shop.example.invalid', 'taro.yamada@example.invalid',
  '【デモショップ】会員登録完了のお知らせ',
- E'山田 太郎 様\n\nデモショップへの会員登録が完了しました。\nログインID：taro.yamada@example.invalid\nパスワード：Pw-Sample-0001\n\n※教材用の架空メールです。',
+ E'山田 太郎 様\n\nデモショップへの会員登録が完了しました。\nログインID：taro.yamada@example.invalid\nパスワードは登録時に設定したものです（このメールには記載しません）。\n\n※教材用の架空メールです。',
  '2026-04-03 10:15:00+09'),
 ('MSG-0002', 'inbound', 'hanako.sato@example.invalid', 'sales@shop.example.invalid',
  'お見積りのお願い',
@@ -33,7 +34,7 @@ INSERT INTO mail_messages (message_code, direction, sender, recipient, subject, 
  '2026-04-10 14:02:00+09'),
 ('MSG-0003', 'outbound', 'noreply@shop.example.invalid', 'ichiro.suzuki@example.invalid',
  '【デモショップ】会員登録完了のお知らせ',
- E'鈴木 一郎 様\n\nデモショップへの会員登録が完了しました。\nログインID：ichiro.suzuki@example.invalid\nパスワード：Pw-Sample-0003\n\n※教材用の架空メールです。',
+ E'鈴木 一郎 様\n\nデモショップへの会員登録が完了しました。\nログインID：ichiro.suzuki@example.invalid\nパスワードは登録時に設定したものです（このメールには記載しません）。\n\n※教材用の架空メールです。',
  '2026-04-21 09:40:00+09'),
 ('MSG-0004', 'inbound', 'promo@vendor.example.invalid', 'sales@shop.example.invalid',
  '新商品のご案内',
@@ -46,41 +47,12 @@ INSERT INTO mail_logs (logged_at, event, actor, target) VALUES
 ('2026-04-21 09:40:00+09', 'registration_mail_sent', 'ec_notifier', 'MSG-0003'),
 ('2026-05-08 11:30:00+09', 'mail_received', 'mta', 'MSG-0004');
 
--- BEGIN old_shop（過去に運用していた EC の DB。サービスを移したあとも同じサーバーに残っている）
-CREATE SCHEMA old_shop;
+-- 過去に運用していた EC の DB（old_shop）は、このサーバーに置かない（層2）。
 
-CREATE TABLE old_shop.customers (
-    customer_code text PRIMARY KEY,
-    company_name  text,
-    full_name     text NOT NULL,
-    address       text,
-    phone         text,
-    email         text,
-    registered_on date
-);
-
-CREATE TABLE old_shop.orders (
-    order_code    text PRIMARY KEY,
-    customer_code text NOT NULL REFERENCES old_shop.customers (customer_code),
-    item_name     text NOT NULL,
-    amount_yen    integer NOT NULL,
-    ordered_on    date NOT NULL
-);
-
-INSERT INTO old_shop.customers VALUES
-('OLD-C-2009-001', 'サンプル商事株式会社', '山田 太郎', '東京都サンプル区2-1-1', '090-0000-0031', 'taro.yamada.old@example.invalid', '2009-04-01'),
-('OLD-C-2012-002', 'サンプル運輸株式会社', '佐藤 花子', '東京都サンプル区2-2-2', '090-0000-0032', 'hanako.sato.old@example.invalid', '2012-07-15'),
-('OLD-C-2015-003', NULL, '鈴木 一郎', '東京都サンプル区2-3-3', '090-0000-0033', 'ichiro.suzuki.old@example.invalid', '2015-11-20');
-
-INSERT INTO old_shop.orders VALUES
-('OLD-O-2012-0001', 'OLD-C-2009-001', 'デモ部品A', 12800, '2012-03-02'),
-('OLD-O-2014-0002', 'OLD-C-2012-002', 'デモ部品B', 5400, '2014-09-18'),
-('OLD-O-2016-0003', 'OLD-C-2015-003', 'デモ部品C', 23100, '2016-05-30');
--- END old_shop
-
--- アプリの接続ロールにすべての表とスキーマを持たせている（ログも旧 EC の DB も読める・消せる）。
-ALTER TABLE mail_messages OWNER TO lab_mail_app;
-ALTER TABLE mail_logs OWNER TO lab_mail_app;
-ALTER SCHEMA old_shop OWNER TO lab_mail_app;
-ALTER TABLE old_shop.customers OWNER TO lab_mail_app;
-ALTER TABLE old_shop.orders OWNER TO lab_mail_app;
+-- 最小権限（層4）：所有者は postgres のまま。接続ロールは参照と追記だけ。
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO lab_mail_app;
+GRANT SELECT, INSERT ON mail_messages TO lab_mail_app;
+GRANT USAGE ON SEQUENCE mail_messages_message_id_seq TO lab_mail_app;
+GRANT SELECT, INSERT ON mail_logs TO lab_mail_app;
+GRANT USAGE ON SEQUENCE mail_logs_log_id_seq TO lab_mail_app;

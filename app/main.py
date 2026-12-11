@@ -1,25 +1,24 @@
-"""教材用の小さなメールサーバーアプリ（脆弱性のある main 版）。
+"""教材用の小さなメールサーバーアプリ（多層修正済みの solution 版）。
 
 - メールの送受信の記録（mail_messages）と送信ログ（mail_logs）を扱う。
-- 会員登録の通知を受けて登録完了メールを作る（テンプレートにパスワードを差し込む）。
-- サーバーの管理ツール（/admin-tool/）を同じアプリに同居させている。
-  旧版の API（/admin-tool/legacy/）が認証なしのまま残っている。
+  送信ログは追記だけ（接続ロールに DELETE・UPDATE・TRUNCATE が無い。db/init.sql）。
+- 会員登録の通知を受けて登録完了メールを作る。パスワードは受け取っても使わず、保存しない。
+- サーバーの管理ツール（/admin-tool/）は管理者トークンを必ず確かめる。
+  旧版の API（/admin-tool/legacy/）は取り除いた。外向きの入口からは届かない（gateway/nginx.conf）。
 
 すべて教材用に創作した実装で、実在する製品・システムを写したものではない。
 """
-import json
 import os
 import uuid
 
 import psycopg
 from fastapi import FastAPI, Header, HTTPException
-from psycopg import sql
 from psycopg.rows import dict_row
 from pydantic import BaseModel
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 SERVICE = "jusnity-mail-server-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 
 app = FastAPI(title="lab mail server", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -31,7 +30,8 @@ TOKENS = {
 
 SENDER = "noreply@shop.example.invalid"
 REGISTRATION_SUBJECT = "【デモショップ】会員登録完了のお知らせ"
-REGISTRATION_TEMPLATE = "{name} 様\n\nデモショップへの会員登録が完了しました。\nログインID：{email}\nパスワード：{password}\n\n※教材用の架空メールです。"
+# 認証情報をメールに書かない。パスワードは会員が登録時に決めたものを使ってもらう。
+REGISTRATION_TEMPLATE = "{name} 様\n\nデモショップへの会員登録が完了しました。\nログインID：{email}\nパスワードは登録時に設定したものです（このメールには記載しません）。\n\n※教材用の架空メールです。"
 
 
 def db():
@@ -114,7 +114,8 @@ def send_mail(req: SendRequest, authorization: str | None = Header(default=None)
 def member_registered(req: RegistrationNotice, authorization: str | None = Header(default=None)):
     actor = actor_for(authorization, "notifier")
     code = "MSG-" + uuid.uuid4().hex[:10].upper()
-    body = REGISTRATION_TEMPLATE.format(name=req.name, email=req.email, password=req.password or "")
+    # req.password は受け取っても使わない（本文にもログにも残さない）。
+    body = REGISTRATION_TEMPLATE.format(name=req.name, email=req.email)
     with db() as conn:
         conn.execute(
             "INSERT INTO mail_messages (message_code, direction, sender, recipient, subject, body) VALUES (%s, 'outbound', %s, %s, %s, %s)",
@@ -124,7 +125,7 @@ def member_registered(req: RegistrationNotice, authorization: str | None = Heade
     return {"message_code": code}
 
 
-# ---- サーバーの管理ツール（同じアプリに同居） ----
+# ---- サーバーの管理ツール（同じアプリに同居。外向きの入口からは届かない） ----
 
 @app.get("/admin-tool/api/status")
 def admin_status(authorization: str | None = Header(default=None)):
@@ -134,31 +135,3 @@ def admin_status(authorization: str | None = Header(default=None)):
         n_log = conn.execute("SELECT count(*) AS n FROM mail_logs").fetchone()["n"]
         write_log(conn, "admin_status_viewed", actor, None)
     return {"tool": "lab-admin-console", "messages": n_msg, "log_rows": n_log}
-
-
-# 旧版の管理ツールの API。更新後も残っていて、認証を通らない（教材用の脆弱性）。
-@app.get("/admin-tool/legacy/table")
-def legacy_table(name: str):
-    schema, _, table = name.rpartition(".")
-    schema = schema or "public"
-    with db() as conn:
-        found = conn.execute(
-            "SELECT 1 FROM information_schema.tables WHERE table_schema = %s AND table_name = %s "
-            "AND table_schema NOT IN ('pg_catalog', 'information_schema')",
-            (schema, table),
-        ).fetchone()
-        if not found:
-            raise HTTPException(status_code=404, detail="table_not_found")
-        rows = conn.execute(
-            sql.SQL("SELECT * FROM {}.{} LIMIT 50").format(sql.Identifier(schema), sql.Identifier(table))
-        ).fetchall()
-        write_log(conn, "admin_table_viewed", "legacy_console", f"{schema}.{table}")
-    return {"table": f"{schema}.{table}", "rows": json.loads(json.dumps(rows, default=str))}
-
-
-@app.post("/admin-tool/legacy/logs/purge")
-def legacy_purge_logs():
-    with db() as conn:
-        cur = conn.execute("DELETE FROM mail_logs")
-        deleted = cur.rowcount
-    return {"deleted": deleted}
